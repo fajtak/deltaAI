@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini agent s Ollamou</title>
+<!--
+  Mini agent pro lekci 3: model + nástroje + smyčka v jednom souboru.
+  Spuštění (stránka musí běžet z http://localhost, ne dvojklikem ze souboru):
+    cd lesson_03
+    python3 -m http.server 8000        (Windows: py -m http.server 8000)
+    otevři http://localhost:8000/agent.html
+  Vpravo je záznam smyčky: co si model objednal, co mu stránka vrátila a jak pokračoval.
+  Model nástroje nespouští. Napíše jen objednávku (JSON) a nástroj spustí tahle stránka.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tektur:wght@700;900&family=Chakra+Petch:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* Vzhled 8-Bit Orbit, stejný jako prezentace lekce 3. */
+:root {
+  --bg: #0A0E27; --panel: rgba(15, 27, 61, .92); --ink: #ffffff; --dim: rgba(255, 255, 255, .62); --line: rgba(94, 220, 244, .3);
+  --accent: #5EDCF4; --call: #F4D03F; --call-bg: rgba(244, 208, 63, .1); --result: #5EDCF4; --result-bg: rgba(94, 220, 244, .1);
+  --warn: #ff7a6b; --warn-bg: rgba(255, 122, 107, .14); --code-bg: #0F1B3D;
+  --navy: #0F1B3D; --pink: #F0A6CA; --yellow: #F4D03F; --lav: #E2D5F2;
+  --font: 'Chakra Petch', 'Segoe UI', sans-serif;
+  --mono: 'Space Mono', Consolas, monospace;
+  --display: 'Tektur', 'Arial Black', sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { font-family: var(--font); color: var(--ink); background: var(--bg); display: flex; flex-direction: column; height: 100vh; padding: 14px; gap: 12px; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+button:hover, select:hover { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+header h1 { font-size: 22px; margin-right: auto; }
+header h1 span { color: var(--accent); }
+header label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--dim); cursor: pointer; }
+input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+input[type=number] { width: 56px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.status { font-size: 13px; color: var(--dim); }
+.status.ok::before { content: "● "; color: var(--result); }
+.status.err::before { content: "● "; color: var(--warn); }
+#warn { display: none; border: 1px solid var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: 8px; line-height: 1.5; }
+#warn code { font-family: var(--mono); }
+main { flex: 1; display: grid; grid-template-columns: 1fr 1.1fr; gap: 14px; min-height: 0; }
+.pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+.pane-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.pane-head .title { font-size: 12px; letter-spacing: .12em; color: var(--dim); text-transform: uppercase; }
+.tabs button { border: none; background: none; padding: 6px 10px; border-radius: 6px; font-size: 14px; color: var(--dim); }
+.tabs button.on { background: var(--code-bg); color: var(--ink); font-weight: 600; }
+.tabs .count { font-size: 12px; color: var(--dim); margin-left: 4px; }
+
+/* chat */
+#log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: 90%; padding: 9px 13px; border-radius: 10px; font-size: 17px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg small { display: block; font-size: 11px; letter-spacing: .1em; color: var(--dim); margin-bottom: 3px; text-transform: uppercase; }
+.msg.user { align-self: flex-end; background: var(--code-bg); }
+.msg.agent { align-self: flex-start; border: 1px solid var(--line); }
+.msg.info { align-self: stretch; font-size: 14px; color: var(--dim); border: 1px dashed var(--line); }
+.msg.err { align-self: stretch; font-size: 14px; color: var(--warn); background: var(--warn-bg); font-family: var(--mono); }
+form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
+#input { flex: 1; resize: none; height: 52px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); font-size: 16px; }
+#input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#send { padding: 0 18px; font-weight: 600; border-color: var(--accent); color: var(--accent); }
+
+/* záznam smyčky */
+.tab { flex: 1; overflow-y: auto; padding: 12px; display: none; }
+.tab.on { display: block; }
+#trace { display: none; flex-direction: column; gap: 8px; }
+#trace.on { display: flex; }
+.empty { color: var(--dim); font-size: 15px; line-height: 1.5; }
+.step { border-left: 4px solid var(--line); background: var(--bg); border-radius: 0 8px 8px 0; padding: 8px 12px; }
+.step .lbl { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); display: flex; gap: 8px; align-items: baseline; }
+.step .lbl b { color: var(--ink); letter-spacing: 0; font-size: 13px; }
+.step pre, .tool pre { font-family: var(--mono); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+.step.think { border-color: var(--dim); }
+.step.think pre { font-family: var(--font); font-size: 14px; font-style: italic; color: var(--dim); }
+.step.call { border-color: var(--call); background: var(--call-bg); }
+.step.result { border-color: var(--result); background: var(--result-bg); }
+.step.answer { border-color: var(--accent); }
+.step .md { font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }
+code.block { display: block; padding: 6px 8px; margin: 4px 0; white-space: pre-wrap; }
+.step.stop { border-color: var(--warn); background: var(--warn-bg); }
+.step.nudge { border-style: dashed; }
+.round { font-size: 12px; color: var(--dim); text-align: center; letter-spacing: .1em; margin: 6px 0 2px; }
+details.sent { font-size: 12px; color: var(--dim); }
+details.sent summary { cursor: pointer; }
+details.sent pre { font-family: var(--mono); font-size: 11.5px; max-height: 260px; overflow: auto; background: var(--code-bg); padding: 8px; border-radius: 6px; white-space: pre-wrap; }
+
+/* nástroje */
+.tool { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.tool.off { opacity: .55; }
+.tool-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tool-head .name { font-family: var(--mono); font-weight: 600; font-size: 15px; }
+.tool-head .params { font-family: var(--mono); font-size: 12px; color: var(--dim); margin-right: auto; }
+.tool-head button { font-size: 12px; padding: 3px 8px; }
+.tool textarea, .field textarea, .field input { width: 100%; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--bg); font-size: 14px; resize: vertical; }
+.tool .opt { font-size: 13px; color: var(--dim); display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.tool details { margin-top: 6px; font-size: 13px; color: var(--dim); }
+.tool details pre { background: var(--code-bg); padding: 8px; border-radius: 6px; color: var(--ink); }
+.section { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin: 14px 0 6px; }
+.section:first-child { margin-top: 0; }
+.field { margin-bottom: 8px; }
+.field label { font-size: 13px; color: var(--dim); }
+.field input, .field textarea { font-family: var(--mono); }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.row .hint { font-size: 12px; color: var(--dim); }
+#newErr { color: var(--warn); font-size: 13px; margin-top: 6px; }
+#notes { width: 100%; min-height: 220px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); font-family: var(--mono); font-size: 14px; line-height: 1.5; }
+.note-help { font-size: 14px; color: var(--dim); line-height: 1.5; margin-bottom: 8px; }
+
+/* ===== 8-Bit Orbit: pixelové úpravy ===== */
+body { background-color: var(--bg);
+  background-image: radial-gradient(ellipse at 70% 30%, rgba(40, 62, 140, .5) 0%, transparent 60%),
+    linear-gradient(rgba(94, 220, 244, .07) 2px, transparent 2px), linear-gradient(90deg, rgba(94, 220, 244, .07) 2px, transparent 2px);
+  background-size: auto, 40px 40px, 40px 40px; }
+body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
+  background: repeating-linear-gradient(0deg, transparent 0 2px, rgba(10, 14, 39, .14) 2px 4px); }
+*, *::before, *::after { border-radius: 0 !important; }
+header h1 { font-family: var(--display); font-weight: 900; font-size: 30px; letter-spacing: .03em; color: #fff; text-shadow: 3px 3px 0 var(--yellow), 6px 6px 0 var(--navy); }
+header h1 span { color: var(--accent); text-shadow: 3px 3px 0 var(--navy); }
+header label, .status, .tabs button, .pane-head .title, .section, .step .lbl, .round, details.sent, .tool .opt, .field label, .row .hint, .msg small, .tool-head .params {
+  font-family: var(--mono); letter-spacing: .08em; }
+button, select, input[type=number] { font-family: var(--mono); font-size: 13px; background: var(--navy); border: 2px solid var(--line); color: #fff; }
+button:hover, select:hover { border-color: var(--yellow); }
+#send { background: var(--accent); color: var(--navy); border: 0; font-family: var(--display); font-size: 18px; letter-spacing: .06em;
+  box-shadow: 4px 4px 0 var(--navy), 8px 8px 0 var(--yellow); }
+#send:active { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--navy), 4px 4px 0 var(--yellow); }
+.pane { background: var(--panel); border: 2px solid var(--line); position: relative; }
+.pane::before, .pane::after { content: ""; position: absolute; width: 24px; height: 24px; border: 4px solid var(--accent); z-index: 2; pointer-events: none; }
+.pane::before { top: -4px; left: -4px; border-right: 0; border-bottom: 0; }
+.pane::after { bottom: -4px; right: -4px; border-left: 0; border-top: 0; }
+.pane-head { border-bottom: 2px solid var(--line); }
+.tabs button.on { background: var(--yellow); color: var(--navy); }
+.tabs button.on .count { color: var(--navy); }
+.msg.user { background: rgba(244, 208, 63, .16); border-left: 4px solid var(--yellow); }
+.msg.agent { border: 2px solid var(--line); border-left: 4px solid var(--pink); background: rgba(10, 14, 39, .6); }
+.step { background: rgba(10, 14, 39, .65); }
+.step.answer { border-color: var(--pink); }
+.step .lbl b { color: inherit; }
+.step.call .lbl b { color: var(--yellow); } .step.result .lbl b { color: var(--accent); } .step.answer .lbl b { color: var(--pink); }
+#input, #notes, .tool textarea, .field textarea, .field input, #system { background: var(--bg) !important; color: #fff; border: 2px solid var(--line) !important; }
+#input:focus { outline: 2px solid var(--yellow); }
+.tool { border: 2px solid var(--line); background: rgba(10, 14, 39, .5); }
+.tool-head .name { color: var(--yellow); }
+input[type=checkbox] { accent-color: var(--yellow); }
+code, .tool details pre, details.sent pre { background: var(--navy); color: var(--accent); }
+.status.ok::before { color: #6ef0b0; }
+
+@media (max-width: 860px) {
+  body { height: auto; min-height: 100vh; }
+  main { grid-template-columns: 1fr; }
+  .pane { min-height: 70vh; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Mini agent <span>· Ollama</span></h1>
+  <select id="model" title="Model z ollama list"></select>
+  <label title="Kolikrát smí agent zavolat model, než ho stránka zastaví">limit kroků <input type="number" id="limit" min="1" max="20" value="6"></label>
+  <label title="Přidá do systémového promptu pokyn napsat nejdřív plán"><input type="checkbox" id="plan"> nejdřív plán</label>
+  <label title="Model nejdřív přemýšlí (pomalejší)"><input type="checkbox" id="think"> přemýšlení</label>
+  <button id="clear" type="button" title="Smaže historii chatu. Zápisník zůstane.">Nová konverzace</button>
+  <span id="status" class="status">připojuji…</span>
+</header>
+
+<div id="warn"></div>
+
+<main>
+  <section class="pane">
+    <div class="pane-head"><span class="title">Chat</span></div>
+    <div id="log"></div>
+    <form id="form">
+      <textarea id="input" placeholder="Zadej agentovi úkol… (Enter odešle, Shift+Enter nový řádek)"></textarea>
+      <button type="submit" id="send">Odeslat</button>
+    </form>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head tabs">
+      <button type="button" data-tab="trace" class="on">Záznam smyčky</button>
+      <button type="button" data-tab="tools">Nástroje<span class="count" id="toolCount"></span></button>
+      <button type="button" data-tab="notesTab">Zápisník</button>
+    </div>
+    <div id="trace" class="tab on"><p class="empty">Tady uvidíš, jak agent pracuje: co si model objedná, co mu stránka vrátí a jak pokračuje.<br><br>Zkus: <i>Kolik let uplynulo od narození Karla IV.?</i></p></div>
+
+    <div id="tools" class="tab">
+      <p class="section">Systémový prompt</p>
+      <textarea id="system" rows="3" class="field" style="width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:var(--bg);font-size:14px"></textarea>
+      <p class="section">Nástroje · model vidí jen název, popis a parametry</p>
+      <div id="toolList"></div>
+      <p class="section">+ Vlastní nástroj</p>
+      <div class="tool" id="newTool">
+        <div class="field"><label>Název (bez mezer a diakritiky)</label><input id="newName" placeholder="hod_kostkou"></div>
+        <div class="field"><label>Popis pro model: co nástroj dělá a kdy ho použít</label><textarea id="newDesc" rows="2" placeholder="Hodí kostkou s daným počtem stěn a vrátí výsledek."></textarea></div>
+        <div class="field"><label>Parametry, oddělené čárkou (číselný: <code>nazev:cislo</code>)</label><input id="newParams" placeholder="steny:cislo"></div>
+        <div class="field"><label>Kód v JavaScriptu (vidí jen program, parametry máš pod jejich názvy)</label><textarea id="newCode" rows="3" placeholder="return 1 + Math.floor(Math.random() * steny)"></textarea></div>
+        <div class="row">
+          <button type="button" id="addTool">Přidat nástroj</button>
+          <span class="hint">vložit příklad:</span>
+          <select id="example"><option value="">–</option></select>
+        </div>
+        <div id="newErr"></div>
+      </div>
+      <div class="row"><button type="button" id="resetTools" title="Vrátí původní popisy a zapne všechny vestavěné nástroje">Obnovit vestavěné nástroje</button></div>
+    </div>
+
+    <div id="notesTab" class="tab">
+      <p class="note-help">Zápisník je paměť agenta. Nástroj <code>zapis_poznamku</code> sem přidá řádek a <code>precti_poznamky</code> ho v další konverzaci přečte zpátky do kontextu. Zápisník přežije „Novou konverzaci“ i obnovení stránky a můžeš ho upravit ručně.</p>
+      <textarea id="notes" placeholder="Zatím prázdný."></textarea>
+      <div class="row"><button type="button" id="clearNotes">Smazat zápisník</button></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const OLLAMA = 'http://localhost:11434';
+const STORE = 'ai101-agent-v1';
+const $ = (id) => document.getElementById(id);
+
+// ---------- uložená data (jen v tomhle prohlížeči) ----------
+function load() { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } }
+function save(patch) { try { localStorage.setItem(STORE, JSON.stringify({ ...load(), ...patch })); } catch {} }
+
+const DEFAULT_SYSTEM = 'Jsi užitečný asistent. Odpovídej česky a stručně. Na výpočty, datum, počasí a fakta používej nástroje.';
+const PLAN_RULE = '\n\nNež použiješ první nástroj, napiš krátký plán v číslovaných krocích. Pak plán plň krok po kroku a nástroje opravdu zavolej.';
+
+// ---------- vestavěné nástroje ----------
+// Každý nástroj: název, popis a parametry vidí model. Funkci run vidí a spouští jen tahle stránka.
+
+const WEATHER = { 0: 'jasno', 1: 'skoro jasno', 2: 'polojasno', 3: 'zataženo', 45: 'mlha', 48: 'mrznoucí mlha',
+  51: 'slabé mrholení', 53: 'mrholení', 55: 'silné mrholení', 56: 'mrznoucí mrholení', 57: 'mrznoucí mrholení',
+  61: 'slabý déšť', 63: 'déšť', 65: 'silný déšť', 66: 'mrznoucí déšť', 67: 'mrznoucí déšť',
+  71: 'slabé sněžení', 73: 'sněžení', 75: 'silné sněžení', 77: 'sněhová zrna',
+  80: 'slabé přeháňky', 81: 'přeháňky', 82: 'silné přeháňky', 85: 'sněhové přeháňky', 86: 'silné sněhové přeháňky',
+  95: 'bouřka', 96: 'bouřka s kroupami', 99: 'bouřka s kroupami' };
+
+async function getJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('server vrátil ' + res.status);
+  return res.json();
+}
+
+const PAGES = ['stranky/kino.html', 'stranky/jidelna.html'];
+
+const BUILTIN = [
+  {
+    name: 'kalkulacka',
+    description: 'Přesně spočítá matematický výraz, např. 123*456 nebo (2026-1316). Umí + - * / ( ) a ^ pro mocninu.',
+    params: [{ name: 'vyraz', type: 'string', description: 'výraz' }],
+    run({ vyraz }) {
+      let v = String(vyraz).replace(/×/g, '*').replace(/÷/g, '/').replace(/\^/g, '**').replace(/(\d),(\d)/g, '$1.$2');
+      if (!/^[\d\s+\-*/().%]*$/.test(v) || !/\d/.test(v)) return 'CHYBA: kalkulačka umí jen čísla a znaky + - * / ( ) ^';
+      // Celá čísla počítáme přesně (BigInt), jinak by se velké výsledky zaokrouhlily.
+      if (!/[./]/.test(v)) { try { return String(Function('"use strict"; return (' + v.replace(/\d+/g, '$&n') + ')')()); } catch {} }
+      try {
+        const r = Function('"use strict"; return (' + v + ')')();
+        return Number.isFinite(r) ? String(+r.toPrecision(15)) : 'CHYBA: výsledek není číslo';
+      } catch { return 'CHYBA: výraz se nedá spočítat'; }
+    },
+  },
+  {
+    name: 'datum_a_cas',
+    description: 'Vrátí dnešní datum, den v týdnu a aktuální čas.',
+    params: [],
+    run() {
+      const d = new Date();
+      return d.toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) +
+        ', ' + d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
+    },
+  },
+  {
+    name: 'pocasi',
+    description: 'Zjistí aktuální počasí ve městě.',
+    params: [{ name: 'mesto', type: 'string', description: 'název města' }],
+    option: { key: 'readable', label: 'výstup srozumitelný pro model (jinak surová data z API)', value: false },
+    async run({ mesto }, tool) {
+      const g = await getJson('https://geocoding-api.open-meteo.com/v1/search?count=1&language=cs&name=' + encodeURIComponent(mesto));
+      if (!g.results?.length) return 'Město „' + mesto + '“ jsem nenašel.';
+      const p = g.results[0];
+      const w = await getJson('https://api.open-meteo.com/v1/forecast?latitude=' + p.latitude + '&longitude=' + p.longitude +
+        '&current=temperature_2m,weather_code,wind_speed_10m&timezone=auto');
+      const c = w.current;
+      if (!tool.readable) return JSON.stringify({ mesto: p.name, ...c });
+      return p.name + ': ' + (WEATHER[c.weather_code] ?? 'neznámé počasí') + ', ' +
+        String(c.temperature_2m).replace('.', ',') + ' °C, vítr ' + Math.round(c.wind_speed_10m) + ' km/h (měřeno ' + c.time.slice(11) + ')';
+    },
+  },
+  {
+    name: 'wikipedie',
+    description: 'Najde na české Wikipedii článek a vrátí jeho začátek. Použij na fakta, data a osobnosti.',
+    params: [{ name: 'dotaz', type: 'string', description: 'co hledat' }],
+    async run({ dotaz }) {
+      // Tři nejlepší články jedním dotazem. Úvod článku obsahuje i data v závorce (narození, úmrtí).
+      const s = await getJson('https://cs.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=3' +
+        '&prop=extracts&exintro=1&explaintext=1&exlimit=3&gsrsearch=' + encodeURIComponent(dotaz));
+      const hits = Object.values(s.query?.pages || {}).sort((a, b) => a.index - b.index);
+      if (!hits.length) return 'Na Wikipedii jsem k „' + dotaz + '“ nic nenašel.';
+      return hits.map((h, i) => (i + 1) + '. článek „' + h.title + '“: ' + (h.extract || '').replace(/\s+/g, ' ').slice(0, i ? 300 : 700)).join('\n\n');
+    },
+  },
+  {
+    name: 'precti_stranku',
+    description: 'Přečte webovou stránku a vrátí její text. Dostupné stránky: stranky/kino.html (program kina), stranky/jidelna.html (jídelníček školní jídelny).',
+    params: [{ name: 'adresa', type: 'string', description: 'adresa stránky' }],
+    async run({ adresa }) {
+      const page = PAGES.find((p) => String(adresa).includes(p.split('/')[1]));
+      if (!page) return 'Tuhle stránku číst nesmím. Dostupné jsou jen: ' + PAGES.join(', ');
+      const res = await fetch(page);
+      if (!res.ok) throw new Error('stránka ' + page + ' chybí (' + res.status + ')');
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      doc.querySelectorAll('script, style').forEach((el) => el.remove());
+      doc.querySelectorAll('td, th').forEach((el) => el.append(' '));
+      doc.querySelectorAll('p, li, tr, h1, h2, h3, div, br').forEach((el) => el.append('\n'));
+      // Stejně jako skutečný agent bereme celý text stránky, i ten, který člověk nevidí.
+      return doc.body.textContent.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 3000);
+    },
+  },
+  {
+    name: 'zapis_poznamku',
+    description: 'Zapíše do zápisníku poznámku, kterou si chceš pamatovat i v příští konverzaci (např. jméno a zájmy uživatele).',
+    params: [{ name: 'text', type: 'string', description: 'co si zapamatovat' }],
+    run({ text }) {
+      const notes = $('notes').value.trim();
+      $('notes').value = (notes ? notes + '\n' : '') + '- ' + String(text).trim();
+      saveNotes();
+      return 'Zapsáno.';
+    },
+  },
+  {
+    name: 'precti_poznamky',
+    description: 'Přečte zápisník s tím, co sis zapamatoval z dřívějších konverzací. Použij, když se uživatel ptá na sebe nebo na něco, co ti dřív řekl.',
+    params: [],
+    run() { return $('notes').value.trim() || '(zápisník je prázdný)'; },
+  },
+];
+
+const EXAMPLES = [
+  { name: 'hod_kostkou', description: 'Hodí kostkou s daným počtem stěn a vrátí, co padlo.', params: 'steny:cislo', code: 'return 1 + Math.floor(Math.random() * steny)' },
+  { name: 'prevod_teploty', description: 'Převede teplotu ze stupňů Celsia na stupně Fahrenheita.', params: 'celsius:cislo', code: 'return (celsius * 9 / 5 + 32).toFixed(1) + " °F"' },
+  { name: 'dni_do', description: 'Spočítá, kolik dní zbývá od dneška do zadaného data (formát RRRR-MM-DD).', params: 'datum', code: 'return Math.ceil((new Date(datum) - new Date()) / 86400000) + " dní"' },
+  { name: 'vymluva', description: 'Vymyslí výmluvu, proč nemám domácí úkol.', params: '', code: 'const v = ["sežral ho pes", "AI ho smazala", "byl jsem na olympiádě", "Wi-Fi spadla"];\nreturn v[Math.floor(Math.random() * v.length)]' },
+  { name: 'losovani', description: 'Vylosuje jedno jméno ze seznamu jmen oddělených čárkou.', params: 'jmena', code: 'const j = jmena.split(",").map(s => s.trim()).filter(Boolean);\nreturn j[Math.floor(Math.random() * j.length)]' },
+];
+
+// ---------- stav nástrojů ----------
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+let tools = [];
+
+function parseParams(text) {
+  return String(text).split(',').map((s) => s.trim()).filter(Boolean).map((p) => {
+    const [name, type] = p.split(':').map((s) => s.trim());
+    return { name, type: /^(cislo|číslo|number)$/i.test(type || '') ? 'number' : 'string', description: name };
+  });
+}
+
+function makeCustom(t) {
+  const params = parseParams(t.params);
+  const body = /\breturn\b/.test(t.code) ? t.code : 'return (' + t.code + ')';
+  const fn = new AsyncFunction(...params.map((p) => p.name), body);
+  return {
+    name: t.name, description: t.description, params, custom: true, code: t.code, source: t,
+    run: (args) => fn(...params.map((p) => (p.type === 'number' ? Number(args[p.name]) : args[p.name]))),
+  };
+}
+
+function initTools() {
+  tools = BUILTIN.map((t) => ({ ...t, original: t.description, enabled: true, readable: t.option?.value ?? false }));
+  for (const c of load().custom || []) { try { tools.push({ ...makeCustom(c), enabled: true }); } catch {} }
+  renderTools();
+}
+
+function toolSchema(t) {
+  return { type: 'function', function: { name: t.name, description: t.description,
+    parameters: { type: 'object', properties: Object.fromEntries(t.params.map((p) => [p.name, { type: p.type, description: p.description }])), required: t.params.map((p) => p.name) } } };
+}
+
+function renderTools() {
+  const list = $('toolList');
+  list.innerHTML = '';
+  for (const t of tools) {
+    const el = document.createElement('div');
+    el.className = 'tool' + (t.enabled ? '' : ' off');
+    const head = document.createElement('div'); head.className = 'tool-head';
+    const on = document.createElement('input'); on.type = 'checkbox'; on.checked = t.enabled; on.title = 'zapnout / vypnout';
+    on.onchange = () => { t.enabled = on.checked; el.classList.toggle('off', !t.enabled); countTools(); };
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = t.name;
+    const params = document.createElement('span'); params.className = 'params';
+    params.textContent = '(' + t.params.map((p) => p.name + (p.type === 'number' ? ': číslo' : '')).join(', ') + ')';
+    head.append(on, name, params);
+    if (t.custom) {
+      const del = document.createElement('button'); del.type = 'button'; del.textContent = 'smazat';
+      del.onclick = () => { tools = tools.filter((x) => x !== t); saveCustom(); renderTools(); };
+      head.append(del);
+    } else {
+      const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'původní popis';
+      reset.onclick = () => { t.description = t.original; desc.value = t.original; };
+      head.append(reset);
+    }
+    const desc = document.createElement('textarea'); desc.rows = 2; desc.value = t.description;
+    desc.oninput = () => { t.description = desc.value; if (t.custom) { t.source.description = desc.value; saveCustom(); } };
+    el.append(head, desc);
+    if (t.option) {
+      const opt = document.createElement('label'); opt.className = 'opt';
+      const box = document.createElement('input'); box.type = 'checkbox'; box.checked = t.readable;
+      box.onchange = () => { t.readable = box.checked; };
+      opt.append(box, t.option.label);
+      el.append(opt);
+    }
+    const code = document.createElement('details');
+    const sum = document.createElement('summary'); sum.textContent = 'kód (vidí jen program, ne model)';
+    const pre = document.createElement('pre'); pre.textContent = t.custom ? t.code : t.run.toString();
+    code.append(sum, pre);
+    el.append(code);
+    list.append(el);
+  }
+  countTools();
+}
+
+function countTools() { $('toolCount').textContent = ' ' + tools.filter((t) => t.enabled).length + '/' + tools.length; }
+function saveCustom() { save({ custom: tools.filter((t) => t.custom).map((t) => t.source) }); }
+
+// ---------- záznam smyčky ----------
+const kroku = (n) => n + (n === 1 ? ' krok' : n < 5 ? ' kroky' : ' kroků');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Jen to nejnutnější z Markdownu, co modely píšou: tučné, nadpisy, bloky kódu.
+const md = (s) => esc(s)
+  .replace(/```\w*\n?([\s\S]*?)```/g, '<code class="block">$1</code>')
+  .replace(/^#{1,6}\s*(.+)$/gm, '<b>$1</b>')
+  .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+  .replace(/`([^`\n]+)`/g, '<code>$1</code>');
+
+function traceStart() {
+  const tr = $('trace');
+  if (tr.querySelector('.empty')) tr.innerHTML = '';
+}
+function trace(kind, label, text, extra) {
+  const el = document.createElement('div');
+  el.className = 'step ' + kind;
+  const body = kind === 'answer' ? '<div class="md">' + md(text) + '</div>' : '<pre>' + esc(text) + '</pre>';
+  el.innerHTML = '<div class="lbl">' + label + '</div>' + (text != null ? body : '');
+  if (extra) el.append(extra);
+  $('trace').append(el);
+  el.scrollIntoView({ block: 'nearest' });
+  return el;
+}
+function traceRound(text) {
+  const el = document.createElement('div'); el.className = 'round'; el.textContent = text;
+  $('trace').append(el);
+}
+function sentDetails(body) {
+  const d = document.createElement('details'); d.className = 'sent';
+  const s = document.createElement('summary');
+  s.textContent = 'co stránka poslala modelu: ' + body.messages.length + ' zpráv, ' + body.tools.length + ' nástrojů';
+  const pre = document.createElement('pre'); pre.textContent = JSON.stringify(body, null, 2);
+  d.append(s, pre);
+  return d;
+}
+
+// ---------- chat ----------
+let messages = [];
+let busy = false;
+
+function addMsg(kind, label, text) {
+  const el = document.createElement('div');
+  el.className = 'msg ' + kind;
+  el.innerHTML = '<small>' + esc(label) + '</small>' + (kind === 'agent' ? md(text) : esc(text));
+  $('log').append(el);
+  $('log').scrollTop = $('log').scrollHeight;
+  return el;
+}
+
+function setStatus(text, ok) { $('status').textContent = text; $('status').className = 'status ' + (ok ? 'ok' : 'err'); }
+
+async function callModel(body) {
+  const res = await fetch(OLLAMA + '/api/chat', { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) {
+    const t = await res.text();
+    if (res.status === 403) throw new Error('403: Ollama tuhle stránku odmítla. Otevři ji přes http://localhost, ne dvojklikem.');
+    if (/does not support tools/i.test(t)) throw new Error('Model ' + body.model + ' neumí nástroje. Vyber jiný (qwen3.5, gemma4).');
+    throw new Error('Ollama vrátila chybu ' + res.status + ': ' + t);
+  }
+  return res.json();
+}
+
+// Jádro agenta: dokud model objednává nástroje, spouštíme je a výsledky vracíme do kontextu.
+async function runAgent(text) {
+  busy = true; $('send').disabled = true;
+  const model = $('model').value;
+  const limit = Math.max(1, Number($('limit').value) || 6);
+  const active = tools.filter((t) => t.enabled);
+  const system = $('system').value.trim() + ($('plan').checked ? PLAN_RULE : '');
+  addMsg('user', 'Ty', text);
+  messages.push({ role: 'user', content: text });
+  traceStart();
+  traceRound('— úkol: „' + (text.length > 70 ? text.slice(0, 70) + '…' : text) + '“ · ' + model + ' —');
+  const t0 = performance.now();
+  let nudged = false;
+  try {
+    for (let step = 1; ; step++) {
+      if (step > limit) {
+        trace('stop', '<b>Stop</b> · limit ' + kroku(limit), 'Agent došel na limit kroků a úkol nedokončil.');
+        addMsg('info', 'Stránka', 'Agent došel na limit ' + kroku(limit) + ' a nedokončil úkol. Zvyš limit v hlavičce.');
+        break;
+      }
+      const body = { model, stream: false, think: $('think').checked,
+        messages: [{ role: 'system', content: system }, ...messages], tools: active.map(toolSchema) };
+      const wait = trace('think', '<b>Model</b> · krok ' + step + ' z ' + limit, 'přemýšlí…');
+      const data = await callModel(body);
+      wait.remove();
+      const msg = data.message || {};
+      messages.push(msg);
+      const calls = msg.tool_calls || [];
+      if (msg.thinking) trace('think', '<b>Model přemýšlí</b> · krok ' + step, msg.thinking.trim());
+      if (!calls.length) {
+        // Pomoc pro malé modely: napíše plán, ale zapomene nástroje opravdu zavolat.
+        if ($('plan').checked && !nudged && active.length && step < limit && /(^|\n)\s*1[.)]/.test(msg.content || '')) {
+          trace('answer', '<b>Model píše plán</b> · krok ' + step, (msg.content || '').trim(), sentDetails(body));
+          nudged = true;
+          messages.push({ role: 'user', content: 'Dobře. Teď plán proveď a nástroje opravdu zavolej.' });
+          trace('nudge', '<b>Program</b> · připomínka', 'Teď plán proveď a nástroje opravdu zavolej.');
+          continue;
+        }
+        const txt = msg.content || '';
+        const fake = active.find((t) => (txt.includes('{') && new RegExp('["\']' + t.name + '["\']').test(txt)) || new RegExp('\\b' + t.name + '\\s*\\(').test(txt));
+        if (fake) {
+          trace('answer', '<b>Model píše</b> · krok ' + step, (msg.content || '').trim(), sentDetails(body));
+          trace('stop', '<b>Pozor</b> · objednávka jen jako text', 'Model napsal objednávku nástroje „' + fake.name + '“ jen do textu odpovědi, ne jako skutečné volání nástroje. Program ji nepozná, takže se nic nespustí a agent končí.');
+          addMsg('agent', 'Agent · ' + model + ' · ' + kroku(step) + ' · ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s', (msg.content || '').trim());
+          addMsg('info', 'Stránka', 'Model objednávku jen napsal do textu, ale neposlal ji jako volání nástroje. Nástroj „' + fake.name + '“ se proto nespustil.');
+          break;
+        }
+        trace('answer', '<b>Model odpovídá</b> · krok ' + step + ' · hotovo', (msg.content || '').trim(), sentDetails(body));
+        addMsg('agent', 'Agent · ' + model + ' · ' + kroku(step) + ' · ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s', (msg.content || '').trim() || '(prázdná odpověď)');
+        break;
+      }
+      if (msg.content?.trim()) trace('answer', '<b>Model píše</b> · krok ' + step, msg.content.trim());
+      for (const [i, c] of calls.entries()) {
+        const f = c.function || {};
+        let args = f.arguments ?? {};
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+        trace('call', '<b>Objednávka</b> · model → program', JSON.stringify({ name: f.name, arguments: args }, null, 1).replace(/\n\s*/g, ' '), i === 0 ? sentDetails(body) : null);
+        const tool = active.find((t) => t.name === f.name);
+        let result;
+        if (!tool) result = 'CHYBA: nástroj „' + f.name + '“ neexistuje nebo je vypnutý.';
+        else {
+          try { result = await tool.run(args, tool); result = typeof result === 'string' ? result : JSON.stringify(result); }
+          catch (e) { result = 'CHYBA: ' + e.message; }
+        }
+        if (result === undefined || result === 'undefined') result = '(nástroj nic nevrátil)';
+        trace('result', '<b>Výsledek</b> · program → model · ' + esc(f.name), result);
+        messages.push({ role: 'tool', content: result, tool_name: f.name });
+      }
+    }
+  } catch (e) {
+    trace('stop', '<b>Chyba</b>', e.message);
+    addMsg('err', 'Chyba', e.name === 'TypeError' && /fetch/i.test(e.message)
+      ? 'Ollama neodpovídá na localhost:11434. Běží? Zkus v terminálu: ollama list' : e.message);
+  }
+  busy = false; $('send').disabled = false; $('input').focus();
+}
+
+// ---------- modely ----------
+async function loadModels() {
+  try {
+    const res = await fetch(OLLAMA + '/api/tags');
+    if (!res.ok) throw new Error(res.status);
+    const { models } = await res.json();
+    const names = models.map((m) => m.name).sort();
+    $('model').innerHTML = '';
+    for (const n of names) $('model').append(new Option(n, n));
+    const saved = load().model;
+    const pick = (saved && names.includes(saved) && saved) || names.find((n) => n.startsWith('qwen3.5:4b')) ||
+      names.find((n) => n.startsWith('gemma4:e4b')) || names.find((n) => /qwen3\.5|gemma4/.test(n)) || names[0];
+    if (pick) $('model').value = pick;
+    setStatus(names.length + ' modelů v Ollamě', true);
+  } catch (e) {
+    setStatus('Ollama nedostupná', false);
+    if (String(e.message) === '403') warn('Ollama odmítla přístup (403). Stránka musí běžet z <code>http://localhost</code>.');
+  }
+}
+
+function warn(html) { $('warn').innerHTML = html; $('warn').style.display = 'block'; }
+function saveNotes() { save({ notes: $('notes').value }); }
+
+// ---------- ovládání ----------
+if (location.protocol === 'file:') {
+  warn('Stránka je otevřená ze souboru, a takovým stránkám Ollama odpovídá chybou 403. ' +
+       'Ve složce s tímto souborem spusť <code>python3 -m http.server 8000</code> ' +
+       '(Windows: <code>py -m http.server 8000</code>) a otevři <code>http://localhost:8000/agent.html</code>.');
+}
+
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.id === b.dataset.tab));
+}));
+
+$('form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('input').value.trim();
+  if (!text || busy) return;
+  $('input').value = '';
+  runAgent(text);
+});
+$('input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); } });
+$('clear').addEventListener('click', () => {
+  if (busy) return;
+  messages = []; $('log').innerHTML = '';
+  addMsg('info', 'Stránka', 'Nová konverzace. Model si z té minulé nic nepamatuje, jen zápisník zůstal.');
+  traceRound('— nová konverzace —');
+});
+$('model').addEventListener('change', () => save({ model: $('model').value }));
+$('notes').addEventListener('input', saveNotes);
+$('clearNotes').addEventListener('click', () => { $('notes').value = ''; saveNotes(); });
+$('resetTools').addEventListener('click', () => {
+  for (const t of tools) if (!t.custom) { t.description = t.original; t.enabled = true; t.readable = t.option?.value ?? false; }
+  $('system').value = DEFAULT_SYSTEM;
+  renderTools();
+});
+
+for (const ex of EXAMPLES) $('example').append(new Option(ex.name, ex.name));
+$('example').addEventListener('change', () => {
+  const ex = EXAMPLES.find((x) => x.name === $('example').value);
+  if (!ex) return;
+  $('newName').value = ex.name; $('newDesc').value = ex.description; $('newParams').value = ex.params; $('newCode').value = ex.code;
+  $('example').value = '';
+});
+$('addTool').addEventListener('click', () => {
+  const t = { name: $('newName').value.trim(), description: $('newDesc').value.trim(), params: $('newParams').value.trim(), code: $('newCode').value.trim() };
+  $('newErr').textContent = '';
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(t.name)) return ($('newErr').textContent = 'Název smí mít jen písmena bez diakritiky, číslice a podtržítko.');
+  if (tools.some((x) => x.name === t.name)) return ($('newErr').textContent = 'Nástroj s tímhle názvem už existuje.');
+  if (!t.description) return ($('newErr').textContent = 'Chybí popis. Bez něj model neví, k čemu nástroj je.');
+  if (!t.code) return ($('newErr').textContent = 'Chybí kód.');
+  try { tools.push({ ...makeCustom(t), enabled: true }); }
+  catch (e) { return ($('newErr').textContent = 'V kódu je chyba: ' + e.message); }
+  saveCustom(); renderTools();
+  for (const id of ['newName', 'newDesc', 'newParams', 'newCode']) $(id).value = '';
+});
+
+$('system').value = DEFAULT_SYSTEM;
+$('notes').value = load().notes || '';
+initTools();
+loadModels();
+</script>
+</body>
+</html>
